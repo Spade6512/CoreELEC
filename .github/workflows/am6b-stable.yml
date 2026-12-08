@@ -1,0 +1,62 @@
+name: Publish verified AM6B release
+on:
+  push:
+    branches: [main]
+    paths: ['distribution/current.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: am6b-stable-release
+  cancel-in-progress: false
+jobs:
+  portable-check:
+    if: github.repository == 'Spade6512/CoreELEC' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch exact public source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git fetch --quiet --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Check the Windows installer with the full upstream update
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$(python -c 'import json,re; s=json.load(open("distribution/current.json"))["tag"]; assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,150}",s); print("distribution/"+s)')"
+          python tools/check-portable-am6b.py "$bundle"
+  publish:
+    needs: portable-check
+    if: github.repository == 'Spade6512/CoreELEC' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch exact public source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git fetch --quiet --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Build firmware from the public X10.6 input
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$(python -c 'import json,re; s=json.load(open("distribution/current.json"))["tag"]; assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,150}",s); print("distribution/"+s)')"
+          if python -c 'import json,sys; sys.exit(int(not any(a.get("build_from") for a in json.load(open(sys.argv[1]))["assets"])))' "$bundle/release.json"; then
+            bash tools/build-squashfs.sh "$RUNNER_TEMP/am6b-host"
+          fi
+          PATH="$RUNNER_TEMP/am6b-host/bin:$PATH" python3 tools/rebuild-am6b.py "$bundle" "$RUNNER_TEMP/am6b-verified"
+      - name: Verify and publish this stable build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bundle="$(python -c 'import json,re; s=json.load(open("distribution/current.json"))["tag"]; assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,150}",s); print("distribution/"+s)')"
+          python3 tools/publish_am6b_stable.py --bundle "$bundle" --firmware-dir "$RUNNER_TEMP/am6b-verified" --publish
